@@ -1,0 +1,36 @@
+name: PotetoEconomy
+version: ${version}
+main: jp.poteto.economy.PotetoEconomyPlugin
+api-version: '26.3'
+description: Core economy plugin (accounts, payments, ledger) for the PotetoServer economy server.
+author: PotetoServer
+commands:
+  balance:
+    description: Show your balance (or another player's with permission).
+    usage: /balance [player]
+    aliases: [bal, money]
+  pay:
+    description: Send money to another player.
+    usage: /pay <player> <amount>
+  baltop:
+    description: Show the richest players.
+    usage: /baltop [page]
+  history:
+    description: Show your recent transactions.
+    usage: /history [count]
+  eco:
+    description: Admin economy commands.
+    usage: /eco <give|take|set|reset> <player> [amount]
+permissions:
+  potetoeconomy.balance:
+    default: true
+  potetoeconomy.balance.others:
+    default: op
+  potetoeconomy.pay:
+    default: true
+  potetoeconomy.baltop:
+    default: true
+  potetoeconomy.history:
+    default: true
+  potetoeconomy.admin:
+    default: op

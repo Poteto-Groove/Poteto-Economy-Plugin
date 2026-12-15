@@ -1,0 +1,12 @@
+# 通貨設定
+currency:
+  name: "ポテト円"
+  symbol: "¥"
+  # 小数点以下の桁数（2なら 100.50 のように表示。内部は最小単位の整数で管理）
+  decimals: 2
+# 新規口座の初期残高（通貨単位）
+initial-balance: 1000
+# /pay の最低送金額
+minimum-pay: 1
+# /baltop 1ページあたりの表示人数
+baltop-page-size: 10
