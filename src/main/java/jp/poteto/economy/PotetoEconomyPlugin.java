@@ -5,6 +5,7 @@ import net.kyori.adventure.text.format.NamedTextColor;
 import org.bukkit.Bukkit;
 import org.bukkit.command.Command;
 import org.bukkit.command.CommandSender;
+import org.bukkit.configuration.file.YamlConfiguration;
 import org.bukkit.entity.Player;
 import org.bukkit.event.EventHandler;
 import org.bukkit.event.Listener;
@@ -12,13 +13,20 @@ import org.bukkit.event.player.PlayerJoinEvent;
 import org.bukkit.plugin.IllegalPluginAccessException;
 import org.bukkit.plugin.ServicePriority;
 import org.bukkit.plugin.java.JavaPlugin;
+import jp.poteto.economy.event.BalanceChange;
+import jp.poteto.economy.event.EconomyTransactionEvent;
 
 import java.io.File;
 import java.sql.SQLException;
 import java.time.Instant;
 import java.time.ZoneId;
 import java.time.format.DateTimeFormatter;
+import java.util.ArrayList;
+import java.util.Collection;
 import java.util.List;
+import java.util.Locale;
+import java.util.Map;
+import java.util.Optional;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionException;
@@ -54,8 +62,13 @@ public final class PotetoEconomyPlugin extends JavaPlugin implements Listener, E
         boolean found() { return account != null; }
     }
 
+    /**
+     * Opens the database and registers the Vault provider while plugins are still loading, so
+     * plugins that look for a Vault economy when they are enabled find this one, whichever of
+     * them is enabled first.
+     */
     @Override
-    public void onEnable() {
+    public void onLoad() {
         saveDefaultConfig();
         currencyName = getConfig().getString("currency.name", "円");
         money = new Money(getConfig().getInt("currency.decimals", 2),
@@ -69,6 +82,15 @@ public final class PotetoEconomyPlugin extends JavaPlugin implements Listener, E
             store = new EconomyStore(new File(getDataFolder(), "economy.db"), initial);
         } catch (SQLException e) {
             getLogger().severe("Failed to open economy database: " + e.getMessage());
+            store = null;
+            return;
+        }
+        hookVault();
+    }
+
+    @Override
+    public void onEnable() {
+        if (store == null) {
             getServer().getPluginManager().disablePlugin(this);
             return;
         }
@@ -78,9 +100,42 @@ public final class PotetoEconomyPlugin extends JavaPlugin implements Listener, E
             return t;
         });
 
+        store.setListener(this::fireTransactionEvent);
+
         getServer().getPluginManager().registerEvents(this, this);
         getServer().getServicesManager().register(EconomyApi.class, this, this, ServicePriority.Normal);
         getLogger().info("PotetoEconomy enabled (currency: " + currencyName + ")");
+    }
+
+    /** Registers the Vault economy provider when Vault or VaultUnlocked is installed. */
+    private void hookVault() {
+        if (!getConfig().getBoolean("vault.enabled", true)) return;
+        var pm = getServer().getPluginManager();
+        if (pm.getPlugin("Vault") == null && pm.getPlugin("VaultUnlocked") == null) return;
+        ServicePriority priority;
+        try {
+            priority = ServicePriority.valueOf(getConfig().getString("vault.priority", "High"));
+        } catch (IllegalArgumentException e) {
+            getLogger().warning("vault.priority must be Lowest, Low, Normal, High or Highest; using High.");
+            priority = ServicePriority.High;
+        }
+        try {
+            jp.poteto.economy.vault.VaultEconomy.register(this, store, money, currencyName, priority);
+            getLogger().info("Registered as the Vault economy provider (priority " + priority + ").");
+        } catch (NoClassDefFoundError e) {
+            getLogger().warning("Vault is installed but its economy API was not found; Vault support is off.");
+        }
+    }
+
+    /** Store listener: runs on whichever thread changed money; the event fires on the main thread. */
+    private void fireTransactionEvent(EconomyStore.Transaction tx) {
+        List<BalanceChange> changes = new ArrayList<>(tx.postings().size());
+        for (EconomyStore.Posting p : tx.postings()) {
+            changes.add(new BalanceChange(p.account(), p.delta(), p.balanceAfter(), p.entryType(), p.counterparty()));
+        }
+        EconomyTransactionEvent event = new EconomyTransactionEvent(
+                UUID.fromString(tx.txId()), tx.timestamp(), tx.type(), tx.reason(), changes);
+        runOnMain(() -> getServer().getPluginManager().callEvent(event));
     }
 
     @Override
@@ -212,7 +267,7 @@ public final class PotetoEconomyPlugin extends JavaPlugin implements Listener, E
         try {
             if (store.getAccount(uuid) == null) {
                 if (name == null) return -1;
-                store.ensureAccount(uuid, name);
+                store.createPlayerIfMissing(uuid, name);
             }
             EconomyStore.Change change = store.deposit(uuid, amount, "DEPOSIT", reason);
             return change.ok() ? change.balance() : -1;
@@ -254,7 +309,55 @@ public final class PotetoEconomyPlugin extends JavaPlugin implements Listener, E
         return submitApi(() -> transfer(from, to, amount, reason), false);
     }
 
+    @Override
+    public UUID openAccount(String key, AccountKind kind, String name, UUID owner) {
+        try {
+            return store.openAccount(key, kind, name, owner).uuid();
+        } catch (SQLException e) { return null; }
+    }
+
+    @Override
+    public Optional<UUID> findAccount(String key) {
+        try {
+            EconomyStore.Account a = store.getAccountByKey(key);
+            return a == null ? Optional.empty() : Optional.of(a.uuid());
+        } catch (SQLException e) { return Optional.empty(); }
+    }
+
+    @Override
+    public boolean closeAccount(UUID account, String reason) {
+        try {
+            return store.closeAccount(account, reason) == EconomyStore.Result.OK;
+        } catch (SQLException e) { return false; }
+    }
+
+    @Override
+    public boolean transferMany(UUID from, Map<UUID, Long> payouts, String type, String reason) {
+        try {
+            return store.transferMany(from, payouts, type == null ? "TRANSFER_MANY" : type, reason)
+                    == EconomyStore.Result.OK;
+        } catch (SQLException e) { return false; }
+    }
+
+    @Override
+    public CompletableFuture<Boolean> transferManyAsync(UUID from, Map<UUID, Long> payouts, String type,
+                                                        String reason) {
+        Map<UUID, Long> copy = new java.util.LinkedHashMap<>(payouts);
+        return submitApi(() -> transferMany(from, copy, type, reason), false);
+    }
+
     // ---------- Commands ----------
+
+    @Override
+    public List<String> onTabComplete(CommandSender sender, Command command, String alias, String[] args) {
+        Collection<String> online = new ArrayList<>();
+        Player self = sender instanceof Player p ? p : null;
+        for (Player p : getServer().getOnlinePlayers()) {
+            if (self == null || self.canSee(p)) online.add(p.getName());
+        }
+        return Completions.complete(command.getName(), args, online,
+                self == null ? null : self.getName(), sender::hasPermission);
+    }
 
     @Override
     public boolean onCommand(CommandSender sender, Command command, String label, String[] args) {
@@ -430,11 +533,14 @@ public final class PotetoEconomyPlugin extends JavaPlugin implements Listener, E
             return true;
         }
         if (args.length < 2) {
-            sender.sendMessage(Component.text("使い方: /eco <give|take|set|reset> <player> [amount]",
-                    NamedTextColor.YELLOW));
+            sender.sendMessage(Component.text("使い方: /eco <give|take|set|reset> <player> [amount]"
+                    + " または /eco import essentials [confirm]", NamedTextColor.YELLOW));
             return true;
         }
-        String action = args[0].toLowerCase();
+        String action = args[0].toLowerCase(Locale.ROOT);
+        if (action.equals("import")) {
+            return cmdEcoImport(sender, args);
+        }
         String typed = args[1];
         String by = "by " + sender.getName();
         long amount;
@@ -453,8 +559,8 @@ public final class PotetoEconomyPlugin extends JavaPlugin implements Listener, E
             }
             case "reset" -> amount = money.fromMajor(getConfig().getDouble("initial-balance", 1000));
             default -> {
-                sender.sendMessage(Component.text("使い方: /eco <give|take|set|reset> <player> [amount]",
-                        NamedTextColor.YELLOW));
+                sender.sendMessage(Component.text("使い方: /eco <give|take|set|reset> <player> [amount]"
+                        + " または /eco import essentials [confirm]", NamedTextColor.YELLOW));
                 return true;
             }
         }
@@ -489,4 +595,97 @@ public final class PotetoEconomyPlugin extends JavaPlugin implements Listener, E
         });
         return true;
     }
+
+    /** Counts for /eco import essentials. */
+    private static final class ImportTally {
+        int files, created, updated, alreadyImported, hasActivity;
+        int npc, noMoney, badMoney, notPlayerFile, negative, roundedDown, tooLarge;
+        long total;
+    }
+
+    /**
+     * /eco import essentials [confirm]: copies balances from EssentialsX userdata. Without
+     * "confirm" it only reports what would happen. Accounts that already have activity here are
+     * left alone, and an account is never imported twice, so running it again is harmless.
+     */
+    private boolean cmdEcoImport(CommandSender sender, String[] args) {
+        if (args.length < 2 || !args[1].equalsIgnoreCase("essentials")) {
+            sender.sendMessage(Component.text("使い方: /eco import essentials [confirm]", NamedTextColor.YELLOW));
+            return true;
+        }
+        boolean confirm = args.length >= 3 && args[2].equalsIgnoreCase("confirm");
+        File folder = new File(getDataFolder().getParentFile(), "Essentials" + File.separator + "userdata");
+        if (!folder.isDirectory()) {
+            sender.sendMessage(Component.text("EssentialsX のデータが見つかりません: " + folder.getPath(), ERROR));
+            return true;
+        }
+        int decimals = money.decimals();
+        String reason = "essentials import by " + sender.getName();
+        sender.sendMessage(Component.text(confirm ? "EssentialsX の残高を取り込んでいます…"
+                : "EssentialsX の残高を確認しています（まだ何も変えません）…", NamedTextColor.GRAY));
+        runDb(sender, () -> {
+            ImportTally t = new ImportTally();
+            File[] files = folder.listFiles((dir, name) -> name.endsWith(".yml"));
+            if (files == null) files = new File[0];
+            for (File file : files) {
+                t.files++;
+                EssentialsImport.Parsed parsed = EssentialsImport.parse(file.getName(),
+                        YamlConfiguration.loadConfiguration(file).getValues(false));
+                if (parsed.skip() != null) {
+                    switch (parsed.skip()) {
+                        case NPC -> t.npc++;
+                        case NO_MONEY -> t.noMoney++;
+                        case BAD_MONEY -> t.badMoney++;
+                        case NOT_A_PLAYER_FILE -> t.notPlayerFile++;
+                    }
+                    continue;
+                }
+                EssentialsImport.Entry entry = parsed.entry();
+                EssentialsImport.Amount amount = EssentialsImport.toMinor(entry.money(), decimals);
+                if (amount.tooLarge()) { t.tooLarge++; continue; }
+                if (amount.wasNegative()) t.negative++;
+                if (amount.roundedDown()) t.roundedDown++;
+                EconomyStore.ImportResult result = confirm
+                        ? store.importBalance(entry.uuid(), entry.name(), amount.minor(), reason)
+                        : store.previewImport(entry.uuid());
+                switch (result) {
+                    case CREATED -> { t.created++; t.total += amount.minor(); }
+                    case UPDATED -> { t.updated++; t.total += amount.minor(); }
+                    case ALREADY_IMPORTED -> t.alreadyImported++;
+                    case HAS_ACTIVITY -> t.hasActivity++;
+                }
+            }
+            return t;
+        }, t -> {
+            String verb = confirm ? "取り込みました" : "取り込めます";
+            sender.sendMessage(Component.text("--- EssentialsX 残高の取り込み"
+                    + (confirm ? "（実行）" : "（確認のみ）") + " ---", NamedTextColor.GOLD));
+            sender.sendMessage(Component.text("ファイル " + t.files + " 件のうち、新規口座 " + t.created
+                    + " 件・初期残高のままの口座 " + t.updated + " 件を" + verb + "（合計 "
+                    + money.format(t.total) + "）。", NamedTextColor.GREEN));
+            if (t.hasActivity > 0) {
+                sender.sendMessage(Component.text("すでにこちらで取引がある口座 " + t.hasActivity
+                        + " 件はそのままにしました。必要なら /eco set で直してください。", NamedTextColor.YELLOW));
+            }
+            if (t.alreadyImported > 0) {
+                sender.sendMessage(Component.text("取り込み済みの口座 " + t.alreadyImported + " 件は飛ばしました。",
+                        NamedTextColor.GRAY));
+            }
+            int skipped = t.npc + t.noMoney + t.badMoney + t.notPlayerFile + t.tooLarge;
+            if (skipped > 0) {
+                sender.sendMessage(Component.text("対象外 " + skipped + " 件（NPC " + t.npc + "・残高なし "
+                        + t.noMoney + "・読めない残高 " + t.badMoney + "・プレイヤー以外のファイル "
+                        + t.notPlayerFile + "・大きすぎる残高 " + t.tooLarge + "）。", NamedTextColor.GRAY));
+            }
+            if (t.negative > 0 || t.roundedDown > 0) {
+                sender.sendMessage(Component.text("マイナス残高を 0 にした口座 " + t.negative + " 件、小数点以下 "
+                        + decimals + " 桁より細かい分を切り捨てた口座 " + t.roundedDown + " 件。", NamedTextColor.GRAY));
+            }
+            if (!confirm) {
+                sender.sendMessage(Component.text("実行するには /eco import essentials confirm", NamedTextColor.YELLOW));
+            }
+        });
+        return true;
+    }
+
 }

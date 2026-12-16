@@ -10,3 +10,8 @@ initial-balance: 1000
 minimum-pay: 1
 # /baltop 1ページあたりの表示人数
 baltop-page-size: 10
+# Vault / VaultUnlocked の経済プロバイダとして登録するか（Vault が入っているときだけ有効）
+vault:
+  enabled: true
+  # 他の経済プラグイン（EssentialsX など）より優先させるため High。Lowest/Low/Normal/High/Highest
+  priority: High
