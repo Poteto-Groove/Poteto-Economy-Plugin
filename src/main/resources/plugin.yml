@@ -8,19 +8,24 @@ commands:
   balance:
     description: Show your balance (or another player's with permission).
     usage: /balance [player]
+    permission: potetoeconomy.balance
     aliases: [bal, money]
   pay:
     description: Send money to another player.
     usage: /pay <player> <amount>
+    permission: potetoeconomy.pay
   baltop:
     description: Show the richest players.
     usage: /baltop [page]
+    permission: potetoeconomy.baltop
   history:
     description: Show your recent transactions.
     usage: /history [count]
+    permission: potetoeconomy.history
   eco:
     description: Admin economy commands.
     usage: /eco <give|take|set|reset> <player> [amount]
+    permission: potetoeconomy.admin
 permissions:
   potetoeconomy.balance:
     default: true
