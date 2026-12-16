@@ -4,7 +4,11 @@ PotetoServer（経済サーバー、本番予定: CT302 / テスト予定: CT301
 
 - 対応: Paper / Purpur 26.3、Java 25（paper-api 26.3.build.277-stable でコンパイル）
 - 口座（UUID基準、オフライン送金可）、初期残高、`/balance` `/pay` `/baltop` `/history`
-- 管理者: `/eco give|take|set|reset`
+- 管理者: `/eco give|take|set|reset`、`/eco import essentials [confirm]`（EssentialsX からの移行）
+- Vault / VaultUnlocked の経済プロバイダとして登録（Vault 対応のショップ・仕事・土地保護などがそのまま使える）
+- プレイヤー以外の口座（資金プール・事業用Walletなど）、複数の口座への一括送金と比率での分配
+- お金が動いたときの Bukkit イベント `EconomyTransactionEvent`
+- 全コマンドの Tab 補完
 - 金額は最小単位の整数で管理（浮動小数点誤差なし）。全入出金を台帳（ledger）に記録し、送金は原子的
 - ストレージ: SQLite（`plugins/PotetoEconomy/economy.db`、WALモード）
 - 他Plugin向けAPI: `EconomyApi` を Bukkit ServicesManager に登録（引き出し・送金は「確認と変更」が一度に行われ、足りないときは何も動かない。`...Async` 版もあり）
@@ -32,7 +36,75 @@ PotetoServer（経済サーバー、本番予定: CT302 / テスト予定: CT301
 | `/pay` | `potetoeconomy.pay` | 全員 |
 | `/baltop` | `potetoeconomy.baltop` | 全員 |
 | `/history` | `potetoeconomy.history` | 全員 |
-| `/eco` | `potetoeconomy.admin` | OP |
+| `/eco`（`/eco import` を含む） | `potetoeconomy.admin` | OP |
+
+Tab 補完も権限に合わせて出し分ける（`/eco` は管理者だけ、`/balance` の名前は他人の残高を見られる人だけ）。
+
+## Vault / VaultUnlocked
+
+Vault か VaultUnlocked が入っていれば、起動時に経済プロバイダとして登録する（`config.yml` の `vault.enabled` で止められる）。
+他の経済プラグイン（EssentialsX など）より優先されるよう、既定の優先度は `High`（`vault.priority`）。
+プラグインの読み込み中（`onLoad`）に登録するので、Vault を使う側のプラグインが先に有効になっても見つけられる。
+
+- ワールドは区別しない（口座の残高は1つ）
+- Vault の金額（小数）は最小単位に四捨五入する。0 の入出金は何もせず成功を返す
+- 名前で指定された場合はコマンドと同じ規則で探す（同じ名前の口座が複数あれば見つからない扱い）
+- 口座の無いプレイヤーへの入金は、初期残高つきで口座を作ってから入金する
+- Vault の「銀行」は事業用口座（キー `bank:<小文字の名前>`）。作った人が持ち主で、メンバーは持ち主だけ。残高が 0 のときだけ削除できる
+- 台帳の種類は `WITHDRAW` / `DEPOSIT` / `BANK_WITHDRAW` / `BANK_DEPOSIT`、理由は `vault`
+
+VaultUnlocked 独自の新しい API（`net.milkbowl.vault2`）にはまだ対応していない。従来の Vault API で登録している。
+
+## 他プラグイン向け API
+
+`EconomyApi` を ServicesManager から取る。金額はすべて最小単位の整数（`api.money()` で表示用に整形できる）。
+
+```java
+EconomyApi api = Bukkit.getServicesManager().load(EconomyApi.class);
+
+// プレイヤー以外の口座。同じキーで呼べば同じ口座が返る（無ければ残高0で作る）
+UUID pool = api.openAccount("fund_pool", AccountKind.SYSTEM, "資金プール", null);
+UUID shop = api.openAccount("shop:" + owner, AccountKind.BUSINESS, "パン屋", owner);
+
+// 比率で分ける（端数は合計が必ず元の額になるように配る）
+Map<UUID, Long> parts = api.split(10_000, Map.of(pool, 30L, shop, 70L));
+
+// 一括送金。全員分まとめて成功するか、何も動かないかのどちらか
+boolean ok = api.transferMany(payer, parts, "TAX_SPLIT", "売上の分配");
+```
+
+- 口座の種類: `PLAYER`（プレイヤー）、`SYSTEM`（資金プールなどサーバーの口座）、`BUSINESS`（事業用Wallet）
+- プレイヤー以外の口座は `/baltop` と名前検索に出ない
+- `closeAccount` は残高 0 のプレイヤー以外の口座だけ閉じられる（台帳は残る）
+- DB を触るのでメインスレッドでは `...Async` 版を使う（`transferManyAsync` もある）
+
+### イベント
+
+お金が動いて保存されたあと、次のティックにメインスレッドで `EconomyTransactionEvent` が飛ぶ（キャンセル不可）。
+1回の操作（送金・一括送金・入出金・管理者操作）につき1回で、動いた口座ごとの変化（`BalanceChange`: 口座・増減・その後の残高・種類・相手）を持つ。
+ID は台帳の `tx_id` と同じなので、台帳の行と突き合わせられる。
+
+```java
+@EventHandler
+public void onMoney(EconomyTransactionEvent e) {
+    if (e.involves(pool)) { /* スコアボード更新など */ }
+}
+```
+
+## EssentialsX からの移行
+
+管理者が1回だけ使う想定。EssentialsX の `plugins/Essentials/userdata/*.yml` の残高を読み込む。
+
+1. EssentialsX の経済機能を止めるか、PotetoEconomy の Vault 優先度が上になっていることを確認する
+2. `/eco import essentials` で中身を確認する（まだ何も変えない）。作る口座・置き換える口座の数と合計が出る
+3. `/eco import essentials confirm` で取り込む
+
+- こちらにまだ口座が無い人は、その残高で口座を作る
+- こちらで初期残高のまま何もしていない人は、初期残高を Essentials の残高に置き換える
+- こちらですでに取引がある人は触らない（件数を表示するので、必要なら `/eco set` で直す）
+- 一度取り込んだ人は二度と取り込まない（何回実行しても同じ結果）
+- マイナス残高は 0、小数点以下の桁が多い分は切り捨て（お金が増えることはない）。NPC 口座は飛ばす
+- 台帳の種類は `IMPORT_ESSENTIALS`
 
 ## ビルド
 
@@ -42,13 +114,13 @@ JDK 25 が必要。
 ./gradlew build
 ```
 
-`build/libs/poteto-economy-0.1.0.jar` ができる。テスト（`src/test`、口座・送金・名前の扱い）も一緒に走る。
+`build/libs/poteto-economy-0.1.0.jar` ができる。テスト（`src/test`、口座・送金・名前の扱い・分配・Vault・移行・補完）も一緒に走る。
 GitHub Actions（`.github/workflows/build.yml`）が push と PR ごとに同じビルドとテストを行い、jar を成果物として残す。
 SQLite のドライバはサーバー側に入っているものを使う（テストだけ `sqlite-jdbc` を持ち込む）。
 
 ## 未実装（次段階）
 
-- VaultUnlocked への経済プロバイダ登録
-- EssentialsX 残高からの移行
+- VaultUnlocked 独自 API（vault2）への対応
+- 設計図（Economy-Plugin-Flow）の仕組み: 2つの通貨、資金プールの入金元、30/70 の分配、道路公団など（土台の口座と分配はある）
 - 銀行・ショップ・仕事・税金などの上位モジュール
 - 複数サーバー共有時の MariaDB 対応（ストレージ層は分離済み）
