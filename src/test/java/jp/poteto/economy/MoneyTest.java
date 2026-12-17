@@ -28,4 +28,17 @@ class MoneyTest {
         assertEquals("¥1,234.50", money.format(123_450));
         assertEquals("¥0.00", money.format(0));
     }
+
+    @Test
+    void convertsVaultDoubles() {
+        assertEquals(1234L, money.toMinor(12.34));
+        assertEquals(10L, money.toMinor(0.1)); // no binary floating-point drift
+        assertEquals(1L, money.toMinor(0.005)); // nearest minor unit
+        assertEquals(0L, money.toMinor(0.0));
+        assertNull(money.toMinor(-0.01));
+        assertNull(money.toMinor(Double.NaN));
+        assertNull(money.toMinor(Double.POSITIVE_INFINITY));
+        assertNull(money.toMinor(1e30));
+        assertEquals(12.34, money.toMajor(1234));
+    }
 }

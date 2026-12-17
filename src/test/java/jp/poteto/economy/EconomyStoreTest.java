@@ -20,12 +20,13 @@ import java.util.concurrent.Future;
 import java.util.concurrent.atomic.AtomicInteger;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assumptions.assumeTrue;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 class EconomyStoreTest {
-    private static final long INITIAL = 100_000; // ¥1,000.00 with 2 decimals
+    static final long INITIAL = 100_000; // ¥1,000.00 with 2 decimals
 
     @TempDir Path dir;
     private File dbFile;
@@ -38,12 +39,27 @@ class EconomyStoreTest {
     @BeforeEach
     void open() throws Exception {
         dbFile = dir.resolve("economy.db").toFile();
-        store = new EconomyStore(dbFile, INITIAL);
+        resetBackend();
+        store = openStore();
     }
 
     @AfterEach
     void close() throws Exception {
         store.close();
+    }
+
+    /** Empties the database the next {@link #openStore()} uses. The SQLite file is new each test. */
+    protected void resetBackend() throws Exception {
+    }
+
+    /** A store on the database under test; overridden by the MariaDB variant. */
+    protected EconomyStore openStore() throws Exception {
+        return new EconomyStore(dbFile, INITIAL);
+    }
+
+    /** Tests about upgrading old SQLite files only make sense on SQLite. */
+    protected boolean sqlite() {
+        return true;
     }
 
     @Test
@@ -93,6 +109,7 @@ class EconomyStoreTest {
 
     @Test
     void duplicateNamesFromOldDatabaseAreReportedAsAmbiguous() throws Exception {
+        assumeTrue(sqlite());
         store.close();
         // Recreate the MVP schema (no name_current column) with two rows sharing a name.
         File legacy = dir.resolve("legacy.db").toFile();
@@ -121,7 +138,7 @@ class EconomyStoreTest {
     void reopeningMigratedDatabaseIsHarmless() throws Exception {
         store.ensureAccount(alice, "Alice");
         store.close();
-        store = new EconomyStore(dbFile, INITIAL);
+        store = openStore();
         assertEquals(alice, store.findCurrentByName("alice").get(0).uuid());
     }
 
