@@ -4,16 +4,16 @@ PotetoServer（経済サーバー、本番予定: CT302 / テスト予定: CT301
 
 - 対応: Paper / Purpur 26.3、Java 25（paper-api 26.3.build.277-stable でコンパイル）
 - 口座（UUID基準、オフライン送金可）、初期残高、`/balance` `/pay` `/baltop` `/history`
-- 管理者: `/eco give|take|set|reset`、`/eco import essentials [confirm]`（EssentialsX からの移行）
+- 管理者: `/eco give|take|set|reset`、`/eco import essentials [confirm]`（EssentialsX からの移行）、`/eco migrate sqlite [confirm]`（SQLite から MariaDB への移行）
 - Vault / VaultUnlocked の経済プロバイダとして登録（Vault 対応のショップ・仕事・土地保護などがそのまま使える）
 - プレイヤー以外の口座（資金プール・事業用Walletなど）、複数の口座への一括送金と比率での分配
 - お金が動いたときの Bukkit イベント `EconomyTransactionEvent`
 - 全コマンドの Tab 補完
 - 金額は最小単位の整数で管理（浮動小数点誤差なし）。全入出金を台帳（ledger）に記録し、送金は原子的
-- ストレージ: SQLite（`plugins/PotetoEconomy/economy.db`、WALモード）
+- ストレージ: SQLite（既定、`plugins/PotetoEconomy/economy.db`、WALモード）または MariaDB（複数サーバーで共有）
 - 他Plugin向けAPI: `EconomyApi` を Bukkit ServicesManager に登録（引き出し・送金は「確認と変更」が一度に行われ、足りないときは何も動かない。`...Async` 版もあり）
 - DBの読み書きはサーバーのメインスレッドではなく専用スレッド（`PotetoEconomy-DB`）で行い、返事のメッセージだけメインスレッドで送る
-- 設定: `config.yml`（通貨名・記号・小数桁・初期残高・最低送金額）
+- 設定: `config.yml`（通貨名・記号・小数桁・初期残高・最低送金額・保存先）
 
 ## プレイヤー名の扱い
 
@@ -106,6 +106,47 @@ public void onMoney(EconomyTransactionEvent e) {
 - マイナス残高は 0、小数点以下の桁が多い分は切り捨て（お金が増えることはない）。NPC 口座は飛ばす
 - 台帳の種類は `IMPORT_ESSENTIALS`
 
+## 保存先（SQLite / MariaDB）
+
+`config.yml` の `storage.type` で選ぶ。変えたら再起動する。
+
+- `sqlite`（既定）: サーバーごとに `plugins/PotetoEconomy/economy.db`。今まで通り
+- `mariadb`: `storage.mariadb` の MariaDB を使う。同じ DB を指したサーバー同士（lobby / world / resource など）で口座と残高を共有する
+
+```yaml
+storage:
+  type: mariadb
+  mariadb:
+    host: 192.168.x.x     # 共有 DB の CT
+    port: 3306
+    database: poteto_economy
+    username: economy
+    password: "..."
+    pool-size: 4          # 1サーバーあたりの接続数
+    options: ""           # JDBC URL に付ける追加設定
+```
+
+- 残高はメモリに持たず、毎回 DB を読む（DB が正）。あるサーバーで動いたお金は、ほかのサーバーでもすぐその額で見える
+- 送金・引き出しは、関係する口座の行をロックしてから確認と変更を1つのトランザクションで行う。2台が同時に同じお金を使っても、残高がマイナスになったり二重に使えたりしない。ロックは口座の UUID 順に取るので互いに待ち合わない。DB がデッドロックで取り消した場合は自動でやり直す（4回まで試す）
+- `EconomyTransactionEvent` はそのお金を動かしたサーバーでだけ飛ぶ（ほかのサーバーの変化は飛ばない）
+- 接続プールは HikariCP、ドライバは MariaDB Connector/J。どちらも jar に同梱し、`jp.poteto.economy.lib` に名前を付け替えてあるので、ほかのプラグインの同じライブラリとぶつからない
+- DB とユーザーは先に作っておく（テーブルは初回起動時にプラグインが作る）。必要な権限は、その DB に対する CREATE / SELECT / INSERT / UPDATE / DELETE
+- 確認しているのは MariaDB（テストは 11.8）。MySQL は試していない
+
+### SQLite から MariaDB への移行
+
+今の `economy.db` の口座と台帳を全部 MariaDB にコピーする。管理者が1回だけ使う想定。
+
+1. `storage.type: mariadb` にして、プレイヤーが入れない状態（ホワイトリストなど）で起動する
+2. `/eco migrate sqlite` で件数を確認する（まだ何も変えない）
+3. `/eco migrate sqlite confirm` でコピーする
+
+- 移行先に口座や台帳がすでにあるときはコピーしない（先にプレイヤーが入ると口座ができてしまうので、入る前に行う）
+- 1つの DB に移行できるのは1回だけ。2回目は「移行済み」と出て何もしない（別のサーバーの `economy.db` を足し合わせることはできない）
+- コピーは全部か何もしないかのどちらか。途中で失敗したら何も残らない
+- 元の `economy.db` は消さない
+- 台帳は元の順番・日時・取引 ID のまま入る。コピーでイベントは飛ばない
+
 ## ビルド
 
 JDK 25 が必要。
@@ -114,7 +155,12 @@ JDK 25 が必要。
 ./gradlew build
 ```
 
-`build/libs/poteto-economy-0.1.0.jar` ができる。テスト（`src/test`、口座・送金・名前の扱い・分配・Vault・移行・補完）も一緒に走る。
+`build/libs/poteto-economy-0.1.0.jar`（HikariCP と MariaDB ドライバ入り。サーバーに入れるのはこれ）ができる。
+`-plain` の付いた jar はライブラリなしなので使わない。
+テスト（`src/test`、口座・送金・名前の扱い・分配・Vault・移行・補完）も一緒に走る。
+口座と送金のテストは SQLite と MariaDB の両方で走り、MariaDB は Testcontainers で Docker のコンテナを立てる。
+複数サーバーが同じ DB で同時に送金しても合計が合うかのテストもある。
+Docker が無いと手元では MariaDB のテストを飛ばし、CI（環境変数 `CI` がある）では失敗にする。
 GitHub Actions（`.github/workflows/build.yml`）が push と PR ごとに同じビルドとテストを行い、jar を成果物として残す。
 SQLite のドライバはサーバー側に入っているものを使う（テストだけ `sqlite-jdbc` を持ち込む）。
 
@@ -123,4 +169,4 @@ SQLite のドライバはサーバー側に入っているものを使う（テ�
 - VaultUnlocked 独自 API（vault2）への対応
 - 設計図（Economy-Plugin-Flow）の仕組み: 2つの通貨、資金プールの入金元、30/70 の分配、道路公団など（土台の口座と分配はある）
 - 銀行・ショップ・仕事・税金などの上位モジュール
-- 複数サーバー共有時の MariaDB 対応（ストレージ層は分離済み）
+- 実際のサーバーと共有 DB での動作確認

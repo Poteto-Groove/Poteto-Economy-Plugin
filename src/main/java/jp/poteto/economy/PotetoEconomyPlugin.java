@@ -15,6 +15,8 @@ import org.bukkit.plugin.ServicePriority;
 import org.bukkit.plugin.java.JavaPlugin;
 import jp.poteto.economy.event.BalanceChange;
 import jp.poteto.economy.event.EconomyTransactionEvent;
+import jp.poteto.economy.storage.Dialect;
+import jp.poteto.economy.storage.MariaDbDatabase;
 
 import java.io.File;
 import java.sql.SQLException;
@@ -44,6 +46,8 @@ import java.util.logging.Level;
  */
 public final class PotetoEconomyPlugin extends JavaPlugin implements Listener, EconomyApi {
     private static final NamedTextColor ERROR = NamedTextColor.RED;
+    private static final String ECO_USAGE = "使い方: /eco <give|take|set|reset> <player> [amount]"
+            + " ／ /eco import essentials [confirm] ／ /eco migrate sqlite [confirm]";
 
     private EconomyStore store;
     private ExecutorService db;
@@ -79,12 +83,14 @@ public final class PotetoEconomyPlugin extends JavaPlugin implements Listener, E
 
         try {
             if (!getDataFolder().exists()) getDataFolder().mkdirs();
-            store = new EconomyStore(new File(getDataFolder(), "economy.db"), initial);
-        } catch (SQLException e) {
+            store = openStore(initial);
+        } catch (SQLException | RuntimeException e) {
+            // RuntimeException: the connection pool throws one when MariaDB cannot be reached.
             getLogger().severe("Failed to open economy database: " + e.getMessage());
             store = null;
             return;
         }
+        getLogger().info("Economy database: " + store.describe());
         hookVault();
     }
 
@@ -105,6 +111,39 @@ public final class PotetoEconomyPlugin extends JavaPlugin implements Listener, E
         getServer().getPluginManager().registerEvents(this, this);
         getServer().getServicesManager().register(EconomyApi.class, this, this, ServicePriority.Normal);
         getLogger().info("PotetoEconomy enabled (currency: " + currencyName + ")");
+    }
+
+    private File sqliteFile() {
+        return new File(getDataFolder(), "economy.db");
+    }
+
+    /**
+     * storage.type: "sqlite" (default, one file per server) or "mariadb" (one database shared by
+     * every server that points at it).
+     */
+    private EconomyStore openStore(long initial) throws SQLException {
+        String type = getConfig().getString("storage.type", "sqlite").strip().toLowerCase(Locale.ROOT);
+        switch (type) {
+            case "sqlite" -> {
+                return new EconomyStore(sqliteFile(), initial);
+            }
+            case "mariadb" -> {
+                String password = getConfig().getString("storage.mariadb.password", "");
+                if (password == null || password.isEmpty()) {
+                    throw new SQLException("storage.mariadb.password is empty in config.yml");
+                }
+                MariaDbDatabase.Settings settings = new MariaDbDatabase.Settings(
+                        getConfig().getString("storage.mariadb.host", "localhost").strip(),
+                        getConfig().getInt("storage.mariadb.port", 3306),
+                        getConfig().getString("storage.mariadb.database", "poteto_economy").strip(),
+                        getConfig().getString("storage.mariadb.username", "economy").strip(),
+                        password,
+                        getConfig().getInt("storage.mariadb.pool-size", 4),
+                        getConfig().getString("storage.mariadb.options", ""));
+                return new EconomyStore(new MariaDbDatabase(settings), initial);
+            }
+            default -> throw new SQLException("storage.type must be sqlite or mariadb, not \"" + type + "\"");
+        }
     }
 
     /** Registers the Vault economy provider when Vault or VaultUnlocked is installed. */
@@ -533,13 +572,15 @@ public final class PotetoEconomyPlugin extends JavaPlugin implements Listener, E
             return true;
         }
         if (args.length < 2) {
-            sender.sendMessage(Component.text("使い方: /eco <give|take|set|reset> <player> [amount]"
-                    + " または /eco import essentials [confirm]", NamedTextColor.YELLOW));
+            sender.sendMessage(Component.text(ECO_USAGE, NamedTextColor.YELLOW));
             return true;
         }
         String action = args[0].toLowerCase(Locale.ROOT);
         if (action.equals("import")) {
             return cmdEcoImport(sender, args);
+        }
+        if (action.equals("migrate")) {
+            return cmdEcoMigrate(sender, args);
         }
         String typed = args[1];
         String by = "by " + sender.getName();
@@ -559,8 +600,7 @@ public final class PotetoEconomyPlugin extends JavaPlugin implements Listener, E
             }
             case "reset" -> amount = money.fromMajor(getConfig().getDouble("initial-balance", 1000));
             default -> {
-                sender.sendMessage(Component.text("使い方: /eco <give|take|set|reset> <player> [amount]"
-                        + " または /eco import essentials [confirm]", NamedTextColor.YELLOW));
+                sender.sendMessage(Component.text(ECO_USAGE, NamedTextColor.YELLOW));
                 return true;
             }
         }
@@ -688,4 +728,55 @@ public final class PotetoEconomyPlugin extends JavaPlugin implements Listener, E
         return true;
     }
 
+    /**
+     * /eco migrate sqlite [confirm]: copies this server's economy.db (accounts and the whole
+     * ledger) into the MariaDB it now uses. Without "confirm" it only reports what would happen.
+     * Runs only into an empty database and only once; economy.db itself is left as it is.
+     */
+    private boolean cmdEcoMigrate(CommandSender sender, String[] args) {
+        if (args.length < 2 || !args[1].equalsIgnoreCase("sqlite")) {
+            sender.sendMessage(Component.text("使い方: /eco migrate sqlite [confirm]", NamedTextColor.YELLOW));
+            return true;
+        }
+        if (store.dialect() != Dialect.MARIADB) {
+            sender.sendMessage(Component.text("config.yml の storage.type を mariadb にして再起動してから使ってください。",
+                    ERROR));
+            return true;
+        }
+        File file = sqliteFile();
+        if (!file.isFile()) {
+            sender.sendMessage(Component.text("移行元の SQLite ファイルが見つかりません: " + file.getPath(), ERROR));
+            return true;
+        }
+        boolean confirm = args.length >= 3 && args[2].equalsIgnoreCase("confirm");
+        long initial = money.fromMajor(getConfig().getDouble("initial-balance", 1000));
+        String label = "sqlite " + file.getName() + " by " + sender.getName();
+        sender.sendMessage(Component.text(confirm ? "SQLite から MariaDB へコピーしています…"
+                : "SQLite から MariaDB へ移せるか確認しています（まだ何も変えません）…", NamedTextColor.GRAY));
+        runDb(sender, () -> {
+            try (EconomyStore source = new EconomyStore(file, initial)) {
+                return store.copyFrom(source, confirm, label);
+            }
+        }, r -> {
+            String counts = "口座 " + r.sourceAccounts() + " 件・台帳 " + r.sourceLedgerRows() + " 行";
+            switch (r.status()) {
+                case READY -> {
+                    sender.sendMessage(Component.text("移行できます: " + counts + " を " + store.describe()
+                            + " にコピーします。", NamedTextColor.GREEN));
+                    sender.sendMessage(Component.text("実行するには /eco migrate sqlite confirm", NamedTextColor.YELLOW));
+                }
+                case COPIED -> {
+                    sender.sendMessage(Component.text("コピーしました: " + counts + "。", NamedTextColor.GREEN));
+                    sender.sendMessage(Component.text("元の " + file.getName() + " はそのまま残してあります。",
+                            NamedTextColor.GRAY));
+                }
+                case ALREADY_COPIED -> sender.sendMessage(Component.text("このデータベースには移行済みです（"
+                        + r.previousCopy() + "）。何も変えていません。", NamedTextColor.YELLOW));
+                case TARGET_NOT_EMPTY -> sender.sendMessage(Component.text("移行先にすでに口座 " + r.targetAccounts()
+                        + " 件・台帳 " + r.targetLedgerRows() + " 行があるため、移行しませんでした。"
+                        + "プレイヤーが入る前（ホワイトリスト中など）に実行してください。", ERROR));
+            }
+        });
+        return true;
+    }
 }

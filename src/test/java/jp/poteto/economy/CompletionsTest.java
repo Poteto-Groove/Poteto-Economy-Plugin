@@ -45,5 +45,9 @@ class CompletionsTest {
         assertEquals(List.of(), complete("eco", admin, "give", "bob", ""));
         assertEquals(List.of("essentials"), complete("eco", admin, "import", ""));
         assertEquals(List.of("confirm"), complete("eco", admin, "IMPORT", "essentials", "c"));
+        assertEquals(List.of("migrate"), complete("eco", admin, "m"));
+        assertEquals(List.of("sqlite"), complete("eco", admin, "migrate", ""));
+        assertEquals(List.of("confirm"), complete("eco", admin, "migrate", "sqlite", ""));
+        assertEquals(List.of(), complete("eco", admin, "migrate", "essentials", ""));
     }
 }

@@ -8,7 +8,8 @@ import java.util.function.Predicate;
 
 /** Tab completion for the plugin's commands. Pure logic, so it can be tested without a server. */
 public final class Completions {
-    static final List<String> ECO_ACTIONS = List.of("give", "take", "set", "reset", "import");
+    static final List<String> ECO_ACTIONS = List.of("give", "take", "set", "reset", "import", "migrate");
+    private static final List<String> PLAYER_ACTIONS = List.of("give", "take", "set", "reset");
 
     private Completions() {}
 
@@ -31,13 +32,14 @@ public final class Completions {
             case "eco" -> {
                 if (!hasPermission.test("potetoeconomy.admin")) yield List.of();
                 if (args.length == 1) yield matching(ECO_ACTIONS, current, null);
-                boolean importing = args[0].equalsIgnoreCase("import");
+                String action = args[0].toLowerCase(Locale.ROOT);
+                // /eco import essentials [confirm], /eco migrate sqlite [confirm]
+                String source = action.equals("import") ? "essentials" : action.equals("migrate") ? "sqlite" : null;
                 if (args.length == 2) {
-                    yield importing ? matching(List.of("essentials"), current, null)
-                            : ECO_ACTIONS.contains(args[0].toLowerCase(Locale.ROOT))
-                            ? matching(onlinePlayers, current, null) : List.of();
+                    if (source != null) yield matching(List.of(source), current, null);
+                    yield PLAYER_ACTIONS.contains(action) ? matching(onlinePlayers, current, null) : List.of();
                 }
-                if (args.length == 3 && importing && args[1].equalsIgnoreCase("essentials")) {
+                if (args.length == 3 && source != null && args[1].equalsIgnoreCase(source)) {
                     yield matching(List.of("confirm"), current, null);
                 }
                 yield List.of();

@@ -25,7 +25,7 @@ commands:
     permission: potetoeconomy.history
   eco:
     description: Admin economy commands.
-    usage: /eco <give|take|set|reset> <player> [amount] | /eco import essentials [confirm]
+    usage: /eco <give|take|set|reset> <player> [amount] | /eco import essentials [confirm] | /eco migrate sqlite [confirm]
     permission: potetoeconomy.admin
 permissions:
   potetoeconomy.balance:

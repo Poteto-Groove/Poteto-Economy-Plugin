@@ -21,10 +21,11 @@ import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.junit.jupiter.api.Assumptions.assumeTrue;
 
 /** Non-player accounts, multi-party transfers, change notifications and the balance import. */
 class EconomyStoreAccountsTest {
-    private static final long INITIAL = 100_000;
+    static final long INITIAL = 100_000;
 
     @TempDir Path dir;
     private File dbFile;
@@ -38,13 +39,28 @@ class EconomyStoreAccountsTest {
     @BeforeEach
     void open() throws Exception {
         dbFile = dir.resolve("economy.db").toFile();
-        store = new EconomyStore(dbFile, INITIAL);
+        resetBackend();
+        store = openStore();
         store.setListener(seen::add);
     }
 
     @AfterEach
     void close() throws Exception {
         store.close();
+    }
+
+    /** Empties the database the next {@link #openStore()} uses. The SQLite file is new each test. */
+    protected void resetBackend() throws Exception {
+    }
+
+    /** A store on the database under test; overridden by the MariaDB variant. */
+    protected EconomyStore openStore() throws Exception {
+        return new EconomyStore(dbFile, INITIAL);
+    }
+
+    /** Tests about upgrading old SQLite files only make sense on SQLite. */
+    protected boolean sqlite() {
+        return true;
     }
 
     private static Map<UUID, Long> payouts(Object... pairs) {
@@ -225,6 +241,7 @@ class EconomyStoreAccountsTest {
 
     @Test
     void oldDatabaseGetsNewColumns() throws Exception {
+        assumeTrue(sqlite());
         store.close();
         File old = dir.resolve("old.db").toFile();
         try (Connection c = DriverManager.getConnection("jdbc:sqlite:" + old.getAbsolutePath());
