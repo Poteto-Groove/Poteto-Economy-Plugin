@@ -37,6 +37,35 @@ public final class Money {
                 .setScale(0, RoundingMode.HALF_UP).longValue();
     }
 
+    /**
+     * Converts an amount given in major units as a double (as Vault does) to minor units,
+     * rounding to the nearest minor unit. Returns null for NaN, infinity, a negative amount or
+     * one too large for a long.
+     */
+    public Long toMinor(double major) {
+        if (Double.isNaN(major) || Double.isInfinite(major) || major < 0) return null;
+        try {
+            return new BigDecimal(Double.toString(major)).movePointRight(decimals)
+                    .setScale(0, RoundingMode.HALF_UP).longValueExact();
+        } catch (ArithmeticException e) {
+            return null;
+        }
+    }
+
+    /** Minor units to major units as a double, for APIs that need one (e.g. Vault). */
+    public double toMajor(long minor) {
+        return BigDecimal.valueOf(minor).movePointLeft(decimals).doubleValue();
+    }
+
+    /** Minor units to major units as an exact BigDecimal. */
+    public BigDecimal toMajorExact(long minor) {
+        return BigDecimal.valueOf(minor).movePointLeft(decimals);
+    }
+
+    public int decimals() {
+        return decimals;
+    }
+
     public String format(long minor) {
         BigDecimal value = BigDecimal.valueOf(minor).movePointLeft(decimals);
         NumberFormat nf = NumberFormat.getNumberInstance(Locale.JAPAN);

@@ -4,6 +4,7 @@ main: jp.poteto.economy.PotetoEconomyPlugin
 api-version: '26.3'
 description: Core economy plugin (accounts, payments, ledger) for the PotetoServer economy server.
 author: PotetoServer
+softdepend: [Vault, VaultUnlocked]
 commands:
   balance:
     description: Show your balance (or another player's with permission).
@@ -24,7 +25,7 @@ commands:
     permission: potetoeconomy.history
   eco:
     description: Admin economy commands.
-    usage: /eco <give|take|set|reset> <player> [amount]
+    usage: /eco <give|take|set|reset> <player> [amount] | /eco import essentials [confirm] | /eco migrate sqlite [confirm]
     permission: potetoeconomy.admin
 permissions:
   potetoeconomy.balance:

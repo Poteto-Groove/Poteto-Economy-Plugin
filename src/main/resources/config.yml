@@ -10,3 +10,25 @@ initial-balance: 1000
 minimum-pay: 1
 # /baltop 1ページあたりの表示人数
 baltop-page-size: 10
+# Vault / VaultUnlocked の経済プロバイダとして登録するか（Vault が入っているときだけ有効）
+vault:
+  enabled: true
+  # 他の経済プラグイン（EssentialsX など）より優先させるため High。Lowest/Low/Normal/High/Highest
+  priority: High
+# 残高の保存先
+storage:
+  # sqlite: サーバーごとに plugins/PotetoEconomy/economy.db（今まで通り）
+  # mariadb: 下の MariaDB を使う。同じ DB を指したサーバー同士で残高を共有する
+  type: sqlite
+  mariadb:
+    # 共有 DB の CT のアドレスに書き換える（vnet0 内）
+    host: localhost
+    port: 3306
+    database: poteto_economy
+    username: economy
+    # 空のままだと起動しません
+    password: ""
+    # 1サーバーあたりの接続数
+    pool-size: 4
+    # JDBC URL の ? 以降に付ける追加設定（例: sslMode=verify-full）。普段は空でよい
+    options: ""
