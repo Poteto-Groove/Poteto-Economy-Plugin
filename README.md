@@ -1,5 +1,7 @@
 # PotetoEconomy (MVP)
 
+[![Build](https://github.com/Poteto-Groove/Poteto-Economy-Plugin/actions/workflows/build.yml/badge.svg?branch=main)](https://github.com/Poteto-Groove/Poteto-Economy-Plugin/actions/workflows/build.yml)
+
 PotetoServer（経済サーバー、本番予定: CT302 / テスト予定: CT301）の核となる経済Plugin。
 
 - 対応: Paper / Purpur 26.3、Java 25（paper-api 26.3.build.277-stable でコンパイル）
